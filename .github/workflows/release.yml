@@ -4,6 +4,20 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v1.16.0-pvaibhav.3)'
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -12,28 +26,55 @@ jobs:
   checked:
     name: tag made by task tag
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      skip: ${{ steps.check.outputs.skip }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Refuse a tag whose commit did not pass task tag
-        if: github.ref_type == 'tag'
+      - name: Resolve tag and verify Checked trailer
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -eu
-          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
-          if ! git cat-file tag "refs/tags/${GITHUB_REF_NAME}" | grep -qx "Checked: ${GITHUB_SHA}"; then
-            echo "::error::${GITHUB_REF_NAME} was not made by task tag, so its checks never ran on ${GITHUB_SHA}"
-            exit 1
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets 2>/dev/null \
+            | jq -e '.assets[] | select(.name == "versions.json")' > /dev/null 2>&1; then
+            echo "Release ${TAG} already exists with versions.json; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+          if echo "$TAG" | grep -q '^v'; then
+            git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+            SHA="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+            if ! git cat-file tag "refs/tags/${TAG}" | grep -qx "Checked: ${SHA}"; then
+              echo "::error::${TAG} was not made by task tag / sync-upstream, so its checks never ran on ${SHA}"
+              exit 1
+            fi
           fi
 
   build:
     name: card tree
     needs: checked
+    if: needs.checked.outputs.skip != 'true'
     runs-on: ubuntu-24.04-arm
     container: rust:1-bullseye
     outputs:
       zip: ${{ steps.package.outputs.zip }}
+      addon_zip: ${{ steps.package.outputs.addon_zip }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ startsWith(needs.checked.outputs.tag, 'v') && format('refs/tags/{0}', needs.checked.outputs.tag) || github.ref }}
+          fetch-depth: 0
 
       - name: Install zip, cmake, Task and Bun
         run: |
@@ -61,19 +102,38 @@ jobs:
           done
 
       - name: Build the tree
-        run: task dist:device OUT="slot-${GITHUB_REF_NAME}"
+        env:
+          TAG: ${{ needs.checked.outputs.tag }}
+        run: |
+          set -eu
+          SLOT_VERSION="${TAG#v}" task dist:device OUT="slot-${TAG}"
 
       - name: Check what is about to ship
-        run: sh tools/check-card-tree.sh "slot-${GITHUB_REF_NAME}"
+        env:
+          TAG: ${{ needs.checked.outputs.tag }}
+        run: sh tools/check-card-tree.sh "slot-${TAG}"
 
       - name: Package
         id: package
+        env:
+          TAG: ${{ needs.checked.outputs.tag }}
         run: |
           set -eu
-          out="slot-${GITHUB_REF_NAME}"
+          out="slot-${TAG}"
           zip="$out-h700.zip"
           zip -qry "$zip" "$out"
+
+          addon_stage="addon-stage"
+          rm -rf "$addon_stage"
+          mkdir -p "$addon_stage/System/licenses"
+          cp "$out/System/slot" "$addon_stage/System/slot"
+          chmod +x "$addon_stage/System/slot"
+          cp "$out/System/licenses/ChillRoundF-OFL-1.1.txt" "$addon_stage/System/licenses/ChillRoundF-OFL-1.1.txt"
+          addon_zip="slot-chinese-addon-${TAG}-h700.zip"
+          (cd "$addon_stage" && zip -qry "../$addon_zip" System)
+
           echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "addon_zip=$addon_zip" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -81,31 +141,79 @@ jobs:
           path: ${{ steps.package.outputs.zip }}
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.addon_zip }}
+          path: ${{ steps.package.outputs.addon_zip }}
+          if-no-files-found: error
+
   publish:
     name: release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [checked, build]
+    if: needs.checked.outputs.skip != 'true' && startsWith(needs.checked.outputs.tag, 'v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.checked.outputs.tag }}
 
       - uses: actions/download-artifact@v8
         with:
           name: ${{ needs.build.outputs.zip }}
 
-      - name: Create the release
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.addon_zip }}
+
+      - name: Mirror Artwork.pack and Cheats.pack from upstream release
         env:
           GH_TOKEN: ${{ github.token }}
-          ZIP: ${{ needs.build.outputs.zip }}
+          TAG: ${{ needs.checked.outputs.tag }}
         run: |
           set -eu
-          test "$(head -n 1 RELEASE_NOTES.md)" = "# ${GITHUB_REF_NAME}"
-          tail -n +3 RELEASE_NOTES.md > notes.md
-          gh release create "$GITHUB_REF_NAME" "$ZIP" --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" --notes-file notes.md
+          BASE_TAG="${TAG%-cn.*}"
+          gh release download "$BASE_TAG" --repo pvaibhav/slot -p "Artwork.pack" -p "Cheats.pack" || true
+          ls -lh *.pack 2>/dev/null || echo "No upstream .pack assets found for $BASE_TAG"
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.checked.outputs.tag }}
+          ZIP: ${{ needs.build.outputs.zip }}
+          ADDON_ZIP: ${{ needs.build.outputs.addon_zip }}
+        run: |
+          set -eu
+          BASE_TAG="${TAG%-cn.*}"
+          test "$(head -n 1 RELEASE_NOTES.md)" = "# ${BASE_TAG}"
+          {
+            echo "## Chinese / Unicode Support (ChillRoundF)"
+            echo ""
+            echo "- Built from \`${GITHUB_REPOSITORY}\` with native **[ChillRoundF (寒蝉全圆体)](https://github.com/Warren2060/ChillRound)** CJK fallback font (override anytime via \`Config/font.ttf\`)."
+            echo "- Smart CJK line wrapping, punctuation binding, full-width \`（...）\` / \`【...】\` tag cleaning, 2-column CJK walkthrough guides, and automatic fallback from the ASCII-only Sharpie font to printed colour labels on artless Chinese ROMs."
+            echo "- **Native OTA Updates**: **System > Check for Updates** now checks \`${GITHUB_REPOSITORY}\` directly so Chinese support is preserved on every update."
+            echo ""
+            echo "---"
+            echo ""
+            tail -n +3 RELEASE_NOTES.md
+          } > notes.md
+
+          ASSETS=("$ZIP" "$ADDON_ZIP")
+          for p in Artwork.pack Cheats.pack; do
+            if [ -f "$p" ]; then
+              ASSETS+=("$p")
+            fi
+          done
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" \
+              --title "$TAG" --notes-file notes.md
+          fi
 
       # The fork's devices read versions.json from the latest release, not from the site.
       - name: Attach versions.json for the updater
@@ -113,12 +221,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SLOT_REPO: ${{ github.repository }}
+          TAG: ${{ needs.checked.outputs.tag }}
           OUT: versions.json
         run: |
           set -eu
           bash .github/scripts/versions.sh
-          test "$(jq -r .stable.tag versions.json)" = "$GITHUB_REF_NAME"
-          gh release upload "$GITHUB_REF_NAME" versions.json --repo "$GITHUB_REPOSITORY"
+          test "$(jq -r .stable.tag versions.json)" = "$TAG"
+          gh release upload "$TAG" versions.json --clobber --repo "$GITHUB_REPOSITORY"
 
       - name: Publish versions.json with the site
         if: github.repository == 'slot-cfw/slot'

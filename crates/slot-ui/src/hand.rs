@@ -228,6 +228,11 @@ impl Hand {
         (placed, pen)
     }
 
+    pub fn can_write(&self, text: &str) -> bool {
+        text.chars()
+            .all(|c| c.is_whitespace() || self.raster.lookup_glyph_index(c) != 0)
+    }
+
     pub fn line_width(&self, text: &str, px: f32) -> f32 {
         self.shape(text, px).1
     }

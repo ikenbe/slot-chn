@@ -38,6 +38,7 @@ mod silhouette;
 mod slot_chrome;
 #[cfg(feature = "nds")]
 pub use box_screen::BoxScreen;
+pub mod cjk;
 pub mod hand;
 pub mod house_label;
 pub mod hue;

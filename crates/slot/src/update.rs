@@ -147,17 +147,22 @@ fn parts(v: &str) -> Option<Vec<u64>> {
     v.split('.').map(|p| p.parse().ok()).collect()
 }
 
-/// An upstream version and this fork's release of it: `1.14.0` is `([1, 14, 0], 0)` and
-/// `1.14.0-pvaibhav.2` is `([1, 14, 0], 2)`. Anything else, such as `1.14.0-rc1`, is `None`.
-fn fork_version(v: &str) -> Option<(Vec<u64>, u64)> {
-    let (base, fork) = match v.split_once('-') {
-        None => (v, 0),
+/// An upstream version and this fork's release of it: `1.14.0` is `([1, 14, 0], 0, 0)`,
+/// `1.14.0-pvaibhav.2` is `([1, 14, 0], 2, 0)`, and `1.14.0-pvaibhav.2-cn.1` is
+/// `([1, 14, 0], 2, 1)`. Anything else, such as `1.14.0-rc1`, is `None`.
+fn fork_version(v: &str) -> Option<(Vec<u64>, u64, u64)> {
+    let (base, fork, cn) = match v.split_once('-') {
+        None => (v, 0, 0),
         Some((base, suffix)) => {
-            let n = suffix.strip_prefix(FORK)?.strip_prefix('.')?;
-            (base, n.parse().ok()?)
+            let rest = suffix.strip_prefix(FORK)?.strip_prefix('.')?;
+            let (fork_s, cn) = match rest.split_once("-cn.") {
+                None => (rest, 0),
+                Some((fork_s, cn_s)) => (fork_s, cn_s.parse().ok()?),
+            };
+            (base, fork_s.parse().ok()?, cn)
         }
     };
-    Some((parts(base).filter(|p| p.len() == 3)?, fork))
+    Some((parts(base).filter(|p| p.len() == 3)?, fork, cn))
 }
 
 pub fn newer(release: &str, running: &str) -> bool {
@@ -319,8 +324,9 @@ impl<R: Read> Read for Stoppable<R> {
 pub const WIFI_CONF: &str = "Config/wifi.conf";
 // This fork's releases carry their own versions.json, so updates never cross over to
 // upstream's builds.
-pub const LATEST: &str = "https://github.com/pvaibhav/slot/releases/latest/download/versions.json";
-const RELEASES: &str = "https://github.com/pvaibhav/slot/releases/download";
+pub const LATEST: &str =
+    "https://github.com/ikenbe/slot-chn/releases/latest/download/versions.json";
+const RELEASES: &str = "https://github.com/ikenbe/slot-chn/releases/download";
 const FORK: &str = "pvaibhav";
 const BASEOS_RELEASES: &str = "https://github.com/pvaibhav/BaseOS/releases/download";
 

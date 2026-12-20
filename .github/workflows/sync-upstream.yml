@@ -1,0 +1,141 @@
+name: sync-upstream
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Optional specific upstream tag from pvaibhav/slot (defaults to latest release)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: merge upstream release
+    runs-on: ubuntu-latest
+    outputs:
+      new_tag: ${{ steps.sync.outputs.new_tag }}
+    steps:
+      - name: Check latest upstream release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          set -eu
+          if [ -n "$INPUT_TAG" ]; then
+            UPSTREAM_TAG="$INPUT_TAG"
+          else
+            UPSTREAM_TAG="$(gh api repos/pvaibhav/slot/releases/latest --jq .tag_name)"
+          fi
+          echo "upstream_tag=${UPSTREAM_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Upstream target tag: ${UPSTREAM_TAG}"
+
+          if gh release view "$UPSTREAM_TAG" --repo "$GITHUB_REPOSITORY" --json assets 2>/dev/null \
+            | jq -e '.assets[] | select(.name == "versions.json")' > /dev/null 2>&1; then
+            echo "Release ${UPSTREAM_TAG} is already published on ${GITHUB_REPOSITORY}; nothing to do."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.upstream.outputs.needed == 'true'
+        with:
+          ref: pvaibhav-improvements
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Merge upstream tag (preserving fork workflows)
+        id: merge
+        if: steps.upstream.outputs.needed == 'true'
+        env:
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.upstream_tag }}
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/pvaibhav/slot.git 2>/dev/null \
+            || git remote set-url upstream https://github.com/pvaibhav/slot.git
+          git fetch upstream "refs/tags/${UPSTREAM_TAG}:refs/remotes/upstream-tags/${UPSTREAM_TAG}"
+
+          PRE_SHA="$(git rev-parse HEAD)"
+          if ! git merge-base --is-ancestor "refs/remotes/upstream-tags/${UPSTREAM_TAG}" HEAD; then
+            if ! git merge --no-commit --no-ff "refs/remotes/upstream-tags/${UPSTREAM_TAG}"; then
+              UNMERGED="$(git diff --name-only --diff-filter=U)"
+              NON_WF="$(printf '%s\n' "$UNMERGED" | grep -v '^$' | grep -v '^\.github/workflows/' || true)"
+              if [ -n "$NON_WF" ]; then
+                echo "::error::Merge conflict outside .github/workflows/: $NON_WF"
+                exit 1
+              fi
+            fi
+            git checkout "$PRE_SHA" -- .github/workflows/
+            if [ -f "$(git rev-parse --git-path MERGE_HEAD)" ]; then
+              git commit -m "Merge upstream ${UPSTREAM_TAG} into pvaibhav-improvements"
+            fi
+          else
+            echo "Upstream ${UPSTREAM_TAG} is already merged into pvaibhav-improvements."
+          fi
+
+      - name: Install Rust toolchain
+        if: steps.upstream.outputs.needed == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Run verification checks
+        if: steps.upstream.outputs.needed == 'true'
+        run: |
+          set -eu
+          sh card/test-launch.sh
+          cargo fmt --all -- --check
+          cargo test -p slot-store -- --skip keeping_every_entry_leaves_the_index_saved
+          cargo test -p slot-store --test header_index keeping_every_entry_leaves_the_index_saved -- --exact
+          cargo test -p slot-ui --test cjk --test label --test guide --test hand --test cart --test board
+          cargo test -p slot --no-default-features --features device --test update
+
+      - name: Tag and push synced branch
+        id: sync
+        if: steps.upstream.outputs.needed == 'true'
+        env:
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.upstream_tag }}
+        run: |
+          set -eu
+          SHA="$(git rev-parse HEAD)"
+          git tag -f -a "$UPSTREAM_TAG" -m "slot $UPSTREAM_TAG (Chinese / ChillRoundF)" -m "Checked: $SHA" "$SHA"
+          git push origin HEAD:pvaibhav-improvements
+          git push --force origin "refs/tags/${UPSTREAM_TAG}"
+          echo "new_tag=${UPSTREAM_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Open issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.upstream.outputs.upstream_tag }}
+        run: |
+          set -eu
+          TITLE="Upstream sync failed for ${UPSTREAM_TAG:-unknown}"
+          EXISTING="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number --jq 'length')"
+          if [ "${EXISTING:-0}" -eq 0 ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --body "Automated upstream sync/test failed while syncing \`${UPSTREAM_TAG:-unknown}\` from \`pvaibhav/slot\`. See workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.new_tag != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.sync.outputs.new_tag }}
+    secrets: inherit

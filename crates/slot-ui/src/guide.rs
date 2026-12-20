@@ -90,16 +90,40 @@ struct Row {
 }
 
 fn wrap_line(text: &str, cols: usize) -> usize {
-    let Some((cut, ch)) = text.char_indices().nth(cols) else {
-        return text.len();
-    };
-    if ch == ' ' {
-        return cut;
+    if !crate::cjk::has_wide(text) {
+        let Some((cut, ch)) = text.char_indices().nth(cols) else {
+            return text.len();
+        };
+        if ch == ' ' {
+            return cut;
+        }
+        return match text[..cut].rfind(' ') {
+            Some(space) if !text[..space].trim_start().is_empty() => space,
+            _ => cut,
+        };
     }
-    match text[..cut].rfind(' ') {
-        Some(space) if !text[..space].trim_start().is_empty() => space,
-        _ => cut,
+    let cols = cols.max(1);
+    let mut used = 0usize;
+    let mut last_break = None;
+    for (idx, ch) in text.char_indices() {
+        let w = crate::cjk::char_cols(ch);
+        if used + w > cols {
+            if idx == 0 {
+                return idx + ch.len_utf8();
+            }
+            if ch == ' ' {
+                return idx;
+            }
+            return last_break.unwrap_or(idx);
+        }
+        if ch == ' ' && !text[..idx].trim_start().is_empty() {
+            last_break = Some(idx);
+        } else if crate::cjk::is_wide(ch) {
+            last_break = Some(idx + ch.len_utf8());
+        }
+        used += w;
     }
+    text.len()
 }
 
 fn wrap_rows(lines: &[String], cols: usize) -> Vec<Row> {
@@ -145,7 +169,11 @@ pub struct Guide {
 
 impl Guide {
     pub fn new(lines: Vec<String>, spot: Option<GuideSpot>, canvas: Canvas) -> Self {
-        let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+        let widest = lines
+            .iter()
+            .map(|l| crate::cjk::str_cols(l))
+            .max()
+            .unwrap_or(0);
         let spot = spot.unwrap_or(GuideSpot {
             line: 0,
             col: 0,
@@ -356,14 +384,25 @@ impl Guide {
                 break;
             };
             let baseline = row as f32 * line_h + ascent;
-            for (i, ch) in line.chars().skip(self.col).take(cols + 1).enumerate() {
-                if ch == ' ' {
-                    continue;
+            let mut col_off = indent;
+            for ch in line.chars().skip(self.col) {
+                if col_off > indent + cols + 1 {
+                    break;
                 }
-                let (m, cov) = glyphs.get(font, ch, px);
-                let x = ((i + indent) as f32 * adv).round() as i32 + m.xmin;
-                let y = (baseline - (m.height as f32 + m.ymin as f32)).round() as i32;
-                ink(&mut rgba, w, h, x, y, cov, m.width as u32, m.height as u32);
+                let cw = crate::cjk::char_cols(ch);
+                if ch != ' ' && ch != '\u{3000}' {
+                    let (m, cov) = glyphs.get(font, ch, px);
+                    let cell_w = cw as f32 * adv;
+                    let pad = if cw > 1 {
+                        ((cell_w - m.advance_width) * 0.5).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let x = (col_off as f32 * adv + pad).round() as i32 + m.xmin;
+                    let y = (baseline - (m.height as f32 + m.ymin as f32)).round() as i32;
+                    ink(&mut rgba, w, h, x, y, cov, m.width as u32, m.height as u32);
+                }
+                col_off += cw;
             }
         }
         UndoFace { rgba, w, h }
@@ -564,7 +603,7 @@ impl GuideGlyphs {
         }
         self.cached
             .entry(ch)
-            .or_insert_with(|| font.rasterize(ch, px))
+            .or_insert_with(|| crate::cjk::rasterize(font, ch, px))
     }
 }
 

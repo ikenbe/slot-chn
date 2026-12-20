@@ -27,8 +27,28 @@ const MARK_MIN_PX: f32 = 6.0;
 const MARK_INK: [u8; 3] = [0xbd, 0xbd, 0xbd];
 
 pub fn rom_marking(stem: &str) -> Vec<String> {
+    let cleaned = clean_label(stem).to_uppercase();
+    if crate::cjk::has_cjk(&cleaned) {
+        let mut title: Vec<String> = Vec::new();
+        for word in cleaned.split_whitespace() {
+            for tok in crate::cjk::tokenize_cjk_word(word) {
+                let tok_cols = crate::cjk::str_cols(&tok);
+                match title.last_mut() {
+                    Some(line) if crate::cjk::str_cols(line) + tok_cols <= MARK_LINE_CHARS => {
+                        line.push_str(&tok);
+                    }
+                    _ => title.push(tok),
+                }
+            }
+        }
+        if title.len() > MARK_LINES {
+            let tail = title.split_off(MARK_LINES - 1).concat();
+            title.push(tail);
+        }
+        return title;
+    }
     let mut title: Vec<String> = Vec::new();
-    for word in clean_label(stem).to_uppercase().split_whitespace() {
+    for word in cleaned.split_whitespace() {
         match title.last_mut() {
             Some(line) if line.len() + 1 + word.len() <= MARK_LINE_CHARS => {
                 line.push(' ');

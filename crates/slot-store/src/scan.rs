@@ -192,8 +192,8 @@ pub fn clean_label(stem: &str) -> String {
     let mut depth = 0u32;
     for ch in stem.chars() {
         match ch {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = depth.saturating_sub(1),
+            '(' | '[' | '（' | '【' => depth += 1,
+            ')' | ']' | '）' | '】' => depth = depth.saturating_sub(1),
             _ if depth == 0 => bare.push(ch),
             _ => {}
         }
@@ -219,14 +219,14 @@ pub fn label_tags(stem: &str) -> Vec<String> {
     let mut cur = String::new();
     for ch in stem.chars() {
         match ch {
-            '(' | '[' => {
+            '(' | '[' | '（' | '【' => {
                 depth += 1;
                 if depth == 1 {
                     cur.clear();
                     continue;
                 }
             }
-            ')' | ']' => {
+            ')' | ']' | '）' | '】' => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     let t = cur.trim();

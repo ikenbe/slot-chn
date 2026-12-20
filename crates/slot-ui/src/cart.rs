@@ -351,8 +351,15 @@ pub fn text_label(cart: &Cart, colour: [u8; 3]) -> Vec<u8> {
     generated_label(&spec(shape_of(cart)), &label_text(cart), colour)
 }
 
+fn can_handwrite(font: &crate::hand::Hand, cart: &Cart) -> bool {
+    font.can_write(&label_text(cart)) && cart.tags.iter().all(|t| font.can_write(t))
+}
+
 fn hand_parts(s: &Spec, cart: &Cart) -> Option<(CartFace, crate::hand::Written)> {
     let font = crate::hand::hand_font()?;
+    if !can_handwrite(font, cart) {
+        return None;
+    }
     let face = shell_face_of(s, &shell_for(cart), true);
     let (lx, ly, lw, lh) = s.label;
     let c = (((ly + lh / 2) * s.w + lx + lw / 2) * 4) as usize;
@@ -387,7 +394,7 @@ pub fn writes_by_hand(cart: &Cart) -> bool {
     if cart.platform == Platform::Nds {
         return false;
     }
-    cart.label.is_none() && crate::hand::hand_font().is_some()
+    cart.label.is_none() && crate::hand::hand_font().is_some_and(|f| can_handwrite(f, cart))
 }
 
 pub struct HandReveal {

@@ -326,6 +326,7 @@ fn frame(font: &Font, px: f32) -> Frame {
 pub fn warm_fonts() {
     let _ = symbols_font();
     let _ = crate::text::label_font();
+    let _ = crate::cjk::fallback_font();
 }
 
 pub(crate) fn symbols_font() -> Option<&'static Font> {

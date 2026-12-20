@@ -528,7 +528,7 @@ pub fn keyboard_text_face(kb: &Keyboard) -> (UndoFace, Vec<f32>) {
     let mut stops = vec![lead];
     let mut pen = lead;
     for ch in typed.chars() {
-        pen += font.metrics(ch, FIELD_PX).advance_width;
+        pen += crate::cjk::metrics(font, ch, FIELD_PX).advance_width;
         stops.push(pen);
     }
     (face, stops)

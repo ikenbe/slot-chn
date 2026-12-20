@@ -69,6 +69,9 @@ pub fn fit_box(
 
 pub fn fit_even(font: &Font, text: &str, max_w: f32, max_px: f32, min_px: f32) -> Layout {
     let upper = text.to_uppercase();
+    if upper.split_whitespace().count() <= 1 && crate::cjk::has_cjk(&upper) {
+        return fit(font, text, max_w, 2, max_px, min_px);
+    }
     let words: Vec<&str> = upper.split_whitespace().collect();
     let mut px = max_px;
     while px >= min_px {
@@ -151,7 +154,7 @@ fn coverage_from(dst_w: u32, dst_h: u32, layout: &Layout, left: Option<f32>) -> 
             (dst_w as f32 - line_width(font, line, layout.px, layout.tracking)) / 2.0
         });
         for ch in line.chars() {
-            let (m, cov) = font.rasterize(ch, layout.px);
+            let (m, cov) = crate::cjk::rasterize(font, ch, layout.px);
             stamp(
                 &mut out,
                 dst_w,
@@ -180,7 +183,7 @@ pub fn line_width(font: &Font, line: &str, px: f32, tracking: f32) -> f32 {
     let mut w = 0.0;
     let mut n = 0;
     for ch in line.chars() {
-        w += font.metrics(ch, px).advance_width;
+        w += crate::cjk::metrics(font, ch, px).advance_width;
         n += 1;
     }
     w + tracking * (n as f32 - 1.0).max(0.0)
@@ -200,7 +203,36 @@ fn wrap(
 ) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
-    for word in text.split_whitespace() {
+    for (wi, word) in text.split_whitespace().enumerate() {
+        if crate::cjk::has_cjk(word) {
+            let tokens = crate::cjk::tokenize_cjk_word(word);
+            for (ti, tok) in tokens.into_iter().enumerate() {
+                let subparts = if break_words || line_width(font, &tok, px, tracking) > max_w {
+                    break_word(font, &tok, px, tracking, max_w)
+                } else {
+                    vec![tok]
+                };
+                for (si, part) in subparts.into_iter().enumerate() {
+                    let sep = if wi > 0 && ti == 0 && si == 0 && !line.is_empty() {
+                        " "
+                    } else {
+                        ""
+                    };
+                    let joined = if line.is_empty() {
+                        part.clone()
+                    } else {
+                        format!("{line}{sep}{part}")
+                    };
+                    if line.is_empty() || line_width(font, &joined, px, tracking) <= max_w {
+                        line = joined;
+                    } else {
+                        lines.push(std::mem::take(&mut line));
+                        line = part;
+                    }
+                }
+            }
+            continue;
+        }
         let parts = if break_words {
             break_word(font, word, px, tracking, max_w)
         } else {
