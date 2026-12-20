@@ -218,3 +218,76 @@ fn a_latin_1_file_still_loads_every_line() {
         ]
     );
 }
+
+fn write_rom(root: &Path, rel: &str) {
+    let path = root.join("Games").join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, vec![0u8; 0x150]).unwrap();
+}
+
+#[test]
+fn same_named_subfolders_across_platforms_merge_without_writing_txt_files() {
+    let d = tmp_root();
+    write_rom(d.path(), "GBA/Pokemon/Emerald.gba");
+    write_rom(d.path(), "GBC/pokemon/Crystal.gbc");
+
+    let cols = read_collections(d.path());
+    assert_eq!(cols.len(), 1);
+    assert_eq!(cols[0].name, "Pokemon");
+    assert_eq!(
+        cols[0].games,
+        vec![
+            game(Platform::Gba, "Emerald"),
+            game(Platform::Gbc, "Crystal"),
+        ]
+    );
+    assert!(!d.path().join(COLLECTIONS_DIR).exists());
+}
+
+#[test]
+fn nested_subfolders_group_under_the_top_level_subfolder() {
+    let d = tmp_root();
+    write_rom(d.path(), "GBA/RPG/Final Fantasy/FF6.gba");
+    write_rom(d.path(), "GBA/RPG/Golden Sun.gba");
+
+    let cols = read_collections(d.path());
+    assert_eq!(cols.len(), 1);
+    assert_eq!(cols[0].name, "RPG");
+    assert_eq!(
+        cols[0].games,
+        vec![
+            game(Platform::Gba, "FF6"),
+            game(Platform::Gba, "Golden Sun"),
+        ]
+    );
+}
+
+#[test]
+fn chinese_subfolder_names_become_collections() {
+    let d = tmp_root();
+    write_rom(d.path(), "GBA/宝可梦/叶绿版.gba");
+
+    let cols = read_collections(d.path());
+    assert_eq!(cols.len(), 1);
+    assert_eq!(cols[0].name, "宝可梦");
+    assert_eq!(cols[0].games, vec![game(Platform::Gba, "叶绿版")]);
+}
+
+#[test]
+fn txt_and_folder_collections_merge_and_respect_order_txt() {
+    let d = tmp_root();
+    write_rom(d.path(), "GBA/Pokemon/Emerald.gba");
+    write_rom(d.path(), "GBA/Arcade/Tetris.gba");
+    put(d.path(), "Pokemon.txt", "gb/Yellow\ngba/Emerald\n");
+    put(d.path(), "Favorites2.txt", "gba/Metroid\n");
+    put(d.path(), ORDER_FILE, "Favorites2\nPokemon\n");
+
+    let cols = read_collections(d.path());
+    let col_names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(col_names, vec!["Favorites2", "Pokemon", "Arcade"]);
+    assert_eq!(
+        cols[1].games,
+        vec![game(Platform::Gb, "Yellow"), game(Platform::Gba, "Emerald"),]
+    );
+    assert_eq!(order(d.path()), "Favorites2\nPokemon\nArcade\n");
+}

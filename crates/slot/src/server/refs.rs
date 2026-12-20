@@ -87,6 +87,13 @@ fn collections(root: &Path, platform: Platform, stem: &str, to: Option<&str>) {
         stem: stem.to_string(),
     };
     for mut c in slot_store::read_collections(root) {
+        if !root
+            .join(slot_store::COLLECTIONS_DIR)
+            .join(format!("{}.txt", c.name))
+            .is_file()
+        {
+            continue;
+        }
         let Some(at) = c.games.iter().position(|g| *g == gone) else {
             continue;
         };

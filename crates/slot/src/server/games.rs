@@ -59,6 +59,28 @@ pub(super) fn at(root: &Path, segments: &[&str]) -> Result<PathBuf, Refused> {
     resolve(root, &owned)
 }
 
+fn sub_at(
+    root: &Path,
+    top: &str,
+    tag: &str,
+    actual: &Path,
+    leaf: &str,
+) -> Result<PathBuf, Refused> {
+    let base = root.join(top).join(tag);
+    let mut segs = vec![top.to_string(), tag.to_string()];
+    if let Ok(rel) = actual.strip_prefix(&base) {
+        if let Some(parent) = rel.parent() {
+            for comp in parent.components() {
+                if let std::path::Component::Normal(s) = comp {
+                    segs.push(s.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    segs.push(leaf.to_string());
+    resolve(root, &segs)
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -297,7 +319,7 @@ pub fn games(root: &Path, mut req: Request) -> Reply {
             if req.query.get("file").is_some_and(|f| *f != name) {
                 return Reply::error(404, "not found");
             }
-            match at(root, &["Games", platform.dir_name(), &name]) {
+            match sub_at(root, "Games", platform.dir_name(), &cart.rom, &name) {
                 Ok(p) => Reply::file(p),
                 Err(r) => refused(r),
             }
@@ -321,7 +343,7 @@ fn art(root: &Path, cart: &Cart, req: &mut Request) -> Reply {
             let Some(label) = &cart.label else {
                 return Reply::error(404, "not found");
             };
-            match at(root, &["Labels", tag, &file_name(label)]) {
+            match sub_at(root, "Labels", tag, label, &file_name(label)) {
                 Ok(path) => Reply::file(path).with_header("Cache-Control", IMMUTABLE),
                 Err(r) => refused(r),
             }
@@ -364,7 +386,7 @@ fn art(root: &Path, cart: &Cart, req: &mut Request) -> Reply {
             let Some(label) = &cart.label else {
                 return Reply::error(404, "not found");
             };
-            match at(root, &["Labels", tag, &file_name(label)]) {
+            match sub_at(root, "Labels", tag, label, &file_name(label)) {
                 Ok(p) => match fs::remove_file(p) {
                     Ok(()) => ok(),
                     Err(_) => Reply::error(500, "delete failed"),
@@ -415,7 +437,7 @@ fn delete(root: &Path, index: &Index, cart: &Cart, req: &Request) -> Reply {
         None if purge => return Reply::error(400, "rom param required"),
         _ => {}
     }
-    let rom = match at(root, &["Games", tag, &rom_name]) {
+    let rom = match sub_at(root, "Games", tag, &cart.rom, &rom_name) {
         Ok(p) => p,
         Err(r) => return refused(r),
     };
@@ -559,14 +581,19 @@ fn rename(root: &Path, index: &Index, cart: &Cart, name: &str) -> Result<(), Ref
     }
     let mut plan: Vec<(PathBuf, PathBuf)> = Vec::new();
     plan.push((
-        at(root, &["Games", tag, &rom_name])?,
-        at(root, &["Games", tag, &new_rom])?,
+        sub_at(root, "Games", tag, &cart.rom, &rom_name)?,
+        sub_at(root, "Games", tag, &cart.rom, &new_rom)?,
     ));
     for save in index.saves(&cart.stem) {
         plan_step(&mut plan, root, tag, &new_stem, "Saves", save)?;
     }
     if let Some(label) = &cart.label {
-        plan_step(&mut plan, root, tag, &new_stem, "Labels", &file_name(label))?;
+        let old_label = file_name(label);
+        let new_label = renamed(&old_label, &new_stem)?;
+        plan.push((
+            sub_at(root, "Labels", tag, label, &old_label)?,
+            sub_at(root, "Labels", tag, label, &new_label)?,
+        ));
     }
     let guide = index.guide(&cart.stem);
     let guide_to = match guide {

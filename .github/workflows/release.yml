@@ -193,6 +193,7 @@ jobs:
             echo ""
             echo "- Built from \`${GITHUB_REPOSITORY}\` with native **[ChillRoundF (寒蝉全圆体)](https://github.com/Warren2060/ChillRound)** CJK fallback font (override anytime via \`Config/font.ttf\`)."
             echo "- Smart CJK line wrapping, punctuation binding, full-width \`（...）\` / \`【...】\` tag cleaning, 2-column CJK walkthrough guides, and automatic fallback from the ASCII-only Sharpie font to printed colour labels on artless Chinese ROMs."
+            echo "- **Platform Subfolder Collections**: Subfolders inside \`Games/<Platform>/<Subfolder>/\` are scanned recursively and shown as native \`slot\` Collections (merged across platforms by folder name)."
             echo "- **Native OTA Updates**: **System > Check for Updates** now checks \`${GITHUB_REPOSITORY}\` directly so Chinese support is preserved on every update."
             echo ""
             echo "---"

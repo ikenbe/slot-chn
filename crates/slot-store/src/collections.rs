@@ -62,6 +62,10 @@ fn parse_games(text: &str) -> Vec<Recent> {
     games
 }
 
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 pub fn read_collections(root: &Path) -> Vec<Collection> {
     let dir = root.join(COLLECTIONS_DIR);
     let files = listing(&dir);
@@ -71,7 +75,17 @@ pub fn read_collections(root: &Path) -> Vec<Collection> {
         .map(|(_, name)| name[..name.len() - 4].to_string())
         .collect();
     stems.sort_by_key(|s| s.to_lowercase());
-    let order_text = std::fs::read_to_string(dir.join(ORDER_FILE)).unwrap_or_default();
+    let folder_cols = crate::scan::scan_folder_collections(root);
+    let mut all_names: Vec<String> = stems.clone();
+    for (folder_name, _) in &folder_cols {
+        if !all_names.iter().any(|n| same_name(n, folder_name)) {
+            all_names.push(folder_name.clone());
+        }
+    }
+    all_names.sort_by_key(|s| s.to_lowercase());
+    let order_path = dir.join(ORDER_FILE);
+    let has_order_file = order_path.is_file();
+    let order_text = std::fs::read_to_string(&order_path).unwrap_or_default();
     let listed: Vec<&str> = order_text
         .lines()
         .map(str::trim)
@@ -79,29 +93,42 @@ pub fn read_collections(root: &Path) -> Vec<Collection> {
         .collect();
     let mut names: Vec<String> = Vec::new();
     for line in &listed {
-        if let Some(stem) = stems.iter().find(|s| s.eq_ignore_ascii_case(line)) {
-            if !names.iter().any(|n| n.eq_ignore_ascii_case(stem)) {
-                names.push(stem.clone());
+        if let Some(name) = all_names.iter().find(|s| same_name(s, line)) {
+            if !names.iter().any(|n| same_name(n, name)) {
+                names.push(name.clone());
             }
         }
     }
-    for stem in &stems {
-        if !names.iter().any(|n| n.eq_ignore_ascii_case(stem)) {
-            names.push(stem.clone());
+    for name in &all_names {
+        if !names.iter().any(|n| same_name(n, name)) {
+            names.push(name.clone());
         }
     }
-    if !stems.is_empty() && listed != names.iter().map(String::as_str).collect::<Vec<_>>() {
+    if (!stems.is_empty() || has_order_file)
+        && listed != names.iter().map(String::as_str).collect::<Vec<_>>()
+    {
         let _ = write_order(root, &names);
     }
     names
         .into_iter()
         .map(|name| {
-            let bytes = std::fs::read(dir.join(format!("{name}.txt"))).unwrap_or_default();
-            let text = decode(&bytes);
-            Collection {
-                games: parse_games(&text),
-                name,
+            let mut games = match stems.iter().find(|s| same_name(s, &name)) {
+                Some(txt_stem) => {
+                    let bytes =
+                        std::fs::read(dir.join(format!("{txt_stem}.txt"))).unwrap_or_default();
+                    let text = decode(&bytes);
+                    parse_games(&text)
+                }
+                None => Vec::new(),
+            };
+            if let Some((_, folder_games)) = folder_cols.iter().find(|(f, _)| same_name(f, &name)) {
+                for g in folder_games {
+                    if !games.contains(g) {
+                        games.push(g.clone());
+                    }
+                }
             }
+            Collection { games, name }
         })
         .collect()
 }
@@ -118,7 +145,11 @@ pub fn write_collection(root: &Path, c: &Collection) -> std::io::Result<()> {
 }
 
 pub fn delete_collection(root: &Path, name: &str) -> std::io::Result<()> {
-    std::fs::remove_file(root.join(COLLECTIONS_DIR).join(format!("{name}.txt")))
+    match std::fs::remove_file(root.join(COLLECTIONS_DIR).join(format!("{name}.txt"))) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn write_order(root: &Path, names: &[String]) -> std::io::Result<()> {
@@ -138,5 +169,5 @@ pub fn name_ok(name: &str, existing: &[Collection]) -> bool {
         && !name
             .chars()
             .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
-        && !existing.iter().any(|c| c.name.eq_ignore_ascii_case(name))
+        && !existing.iter().any(|c| same_name(&c.name, name))
 }

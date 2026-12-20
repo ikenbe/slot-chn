@@ -13941,6 +13941,9 @@ impl App {
         if let Some(root) = self.root.clone() {
             self.gifts.retain_games(&root, &carts);
             self.collection_pngs = crate::wallpaper::collection_list(&root);
+            if self.edit.is_none() {
+                self.install_collections(slot_store::read_collections(&root));
+            }
         }
         let seats: Vec<(usize, Option<(Platform, String)>)> = self
             .shelves

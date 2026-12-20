@@ -211,3 +211,58 @@ fn twins_on_different_platforms_keep_no_tags() {
     let carts = scan(d.path()).unwrap();
     assert!(carts.iter().all(|c| c.tags.is_empty()));
 }
+
+#[test]
+fn subfolders_and_nested_subfolders_are_scanned_and_hidden_dirs_ignored() {
+    let d = tmp_root();
+    std::fs::create_dir_all(d.path().join("Games/GBA/Pokemon")).unwrap();
+    std::fs::create_dir_all(d.path().join("Games/GBA/RPG/Final Fantasy")).unwrap();
+    std::fs::create_dir_all(d.path().join("Games/GBA/.Trash")).unwrap();
+    write_rom(&d, "GBA/Pokemon/Emerald.gba", "EMERALD");
+    write_rom(&d, "GBA/RPG/Final Fantasy/FF6.gba", "FF6");
+    write_rom(&d, "GBA/.Trash/Hidden.gba", "HIDDEN");
+
+    let carts = scan(d.path()).unwrap();
+    let stems: Vec<&str> = carts.iter().map(|c| c.stem.as_str()).collect();
+    assert_eq!(stems, vec!["Emerald", "FF6"]);
+}
+
+#[test]
+fn subfolder_roms_pair_with_flat_or_mirrored_labels() {
+    let d = tmp_root();
+    std::fs::create_dir_all(d.path().join("Games/GBA/Pokemon")).unwrap();
+    std::fs::create_dir_all(d.path().join("Games/GBA/RPG/Final Fantasy")).unwrap();
+    write_rom(&d, "GBA/Pokemon/Emerald.gba", "EMERALD");
+    write_rom(&d, "GBA/RPG/Final Fantasy/FF6.gba", "FF6");
+    write_png(&d, "GBA/Emerald.png");
+    write_png(&d, "GBA/RPG/Final Fantasy/FF6.png");
+
+    let carts = scan(d.path()).unwrap();
+    let emerald = carts.iter().find(|c| c.stem == "Emerald").unwrap();
+    let ff6 = carts.iter().find(|c| c.stem == "FF6").unwrap();
+    assert_eq!(
+        emerald.label.as_deref(),
+        Some(d.path().join("Labels/GBA/Emerald.png").as_path())
+    );
+    assert_eq!(
+        ff6.label.as_deref(),
+        Some(
+            d.path()
+                .join("Labels/GBA/RPG/Final Fantasy/FF6.png")
+                .as_path()
+        )
+    );
+}
+
+#[test]
+fn duplicate_stem_in_root_and_subfolder_keeps_one_cart() {
+    let d = tmp_root();
+    std::fs::create_dir_all(d.path().join("Games/GBA/Sub")).unwrap();
+    write_rom(&d, "GBA/Dup.gba", "ROOTDUP");
+    write_rom(&d, "GBA/Sub/Dup.gba", "SUBDUP");
+
+    let carts = scan(d.path()).unwrap();
+    assert_eq!(carts.len(), 1);
+    assert_eq!(carts[0].stem, "Dup");
+    assert_eq!(carts[0].rom, d.path().join("Games/GBA/Dup.gba"));
+}
